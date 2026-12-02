@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BGTV Bridge — Dashboard</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0f0f13;
+      --surface: #18181f;
+      --border: #2a2a35;
+      --accent: #7b5ea7;
+      --accent-bright: #a97fd4;
+      --text: #e8e8f0;
+      --muted: #888899;
+      --green: #4caf7d;
+      --yellow: #d9a441;
+      --orange: #e0803a;
+      --red: #e05555;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .wrap { max-width: 1100px; margin: 0 auto; padding: 24px 16px 60px; }
+
+    header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+    h1 { font-size: 1.4rem; font-weight: 700; }
+    .sub { color: var(--muted); font-size: 0.85rem; }
+
+    .banner { display: none; margin-bottom: 16px; padding: 12px 16px; border-radius: 10px; border: 1px solid var(--red); background: rgba(224, 85, 85, 0.12); font-size: 0.9rem; }
+    .banner.show { display: block; }
+
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .card .num { font-size: 1.8rem; font-weight: 700; line-height: 1.1; }
+    .card .lbl { font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+    .card.up .num { color: var(--green); }
+    .card.slow .num { color: var(--yellow); }
+    .card.stalled .num { color: var(--orange); }
+    .card.down .num { color: var(--red); }
+
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 20px; }
+    .panel h2 { font-size: 1rem; margin-bottom: 12px; }
+    .facts { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 0.85rem; color: var(--muted); }
+    .facts b { color: var(--text); font-weight: 600; }
+
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .toolbar input { flex: 1; min-width: 160px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; color: var(--text); font-size: 0.9rem; }
+    .btn { background: var(--accent); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+    .btn:hover { opacity: 0.85; }
+    .btn:disabled { opacity: 0.45; cursor: default; }
+    .btn.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
+    .btn.ghost.active { border-color: var(--accent-bright); color: var(--accent-bright); }
+    .btn.small { padding: 4px 10px; font-size: 0.75rem; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th { text-align: left; font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    td.name { font-weight: 600; white-space: nowrap; }
+    td.err { color: var(--muted); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+    .pill { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+    .pill.up { background: rgba(76, 175, 125, 0.18); color: var(--green); }
+    .pill.slow { background: rgba(217, 164, 65, 0.18); color: var(--yellow); }
+    .pill.stalled { background: rgba(224, 128, 58, 0.18); color: var(--orange); }
+    .pill.failing { background: rgba(224, 128, 58, 0.18); color: var(--orange); }
+    .pill.down { background: rgba(224, 85, 85, 0.18); color: var(--red); }
+    .pill.unknown { background: rgba(136, 136, 153, 0.18); color: var(--muted); }
+
+    .hist { display: inline-flex; gap: 2px; align-items: center; }
+    .hist i { display: block; width: 5px; height: 14px; border-radius: 1px; background: var(--border); }
+    .hist i.u { background: var(--green); }
+    .hist i.s { background: var(--yellow); }
+    .hist i.t { background: var(--orange); }
+    .hist i.d { background: var(--red); }
+
+    .events { list-style: none; font-size: 0.85rem; max-height: 320px; overflow-y: auto; }
+    .events li { display: flex; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+    .events li:last-child { border-bottom: none; }
+    .events time { flex-shrink: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .events .info .msg { color: var(--text); }
+    .events .warn .msg { color: var(--orange); }
+    .events .error .msg { color: var(--red); }
+    .empty { color: var(--muted); font-size: 0.9rem; padding: 8px 0; }
+
+    #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 18px; font-size: 0.85rem; display: none; }
+    #toast.show { display: block; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>BGTV Bridge</h1>
+        <div class="sub" id="subtitle">Loading…</div>
+      </div>
+      <button class="btn" id="check-all">Check all now</button>
+    </header>
+
+    <div class="banner" id="banner"></div>
+
+    <div class="cards" id="cards"></div>
+
+    <div class="panel">
+      <div class="facts" id="facts"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Channels</h2>
+      <div class="toolbar">
+        <input id="search" type="search" placeholder="Search channels…" autocomplete="off" />
+        <button class="btn ghost active" data-filter="all">All</button>
+        <button class="btn ghost" data-filter="problems">Problems</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Channel</th><th>Status</th><th>Latency</th><th>Last check</th>
+              <th>Recent</th><th>Last error</th><th></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="no-rows" hidden>No channels to show yet. The first check starts shortly after the bridge boots.</p>
+    </div>
+
+    <div class="panel">
+      <h2>Recent events</h2>
+      <ul class="events" id="events"></ul>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let data = null;
+    let filter = 'all';
+    let query = '';
+    const REFRESH_MS = 10000;
+
+    function make(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function ago(ts) {
+      if (!ts) return '—';
+      const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+      if (s < 60) return s + 's ago';
+      if (s < 3600) return Math.floor(s / 60) + 'm ago';
+      if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+      return Math.floor(s / 86400) + 'd ago';
+    }
+
+    function inFuture(ts) {
+      if (!ts) return '—';
+      const s = Math.max(0, Math.round((ts - Date.now()) / 1000));
+      return s < 60 ? 'in ' + s + 's' : 'in ' + Math.round(s / 60) + 'm';
+    }
+
+    function duration(sec) {
+      if (sec < 3600) return Math.floor(sec / 60) + 'm';
+      if (sec < 86400) return Math.floor(sec / 3600) + 'h ' + Math.floor((sec % 3600) / 60) + 'm';
+      return Math.floor(sec / 86400) + 'd ' + Math.floor((sec % 86400) / 3600) + 'h';
+    }
+
+    function clock(ts) {
+      const d = new Date(ts);
+      const time = d.toLocaleTimeString([], { hour12: false });
+      return d.toDateString() === new Date().toDateString()
+        ? time
+        : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + time;
+    }
+
+    function toast(message) {
+      const t = $('toast');
+      t.textContent = message;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2500);
+    }
+
+    function renderCards() {
+      const s = data.summary;
+      const items = [
+        ['Total', s.total, ''],
+        ['Up', s.up, 'up'],
+        ['Slow', s.slow, 'slow'],
+        ['Stalled', s.stalled, 'stalled'],
+        ['Failing', s.failing, 'slow'],
+        ['Down', s.down, 'down'],
+        ['Unchecked', s.unknown, '']
+      ];
+      const cards = $('cards');
+      cards.replaceChildren();
+      for (const [label, value, cls] of items) {
+        const card = make('div', 'card ' + cls);
+        card.append(make('div', 'num', String(value)), make('div', 'lbl', label));
+        cards.appendChild(card);
+      }
+    }
+
+    function renderFacts() {
+      const b = data.bridge;
+      const c = data.cycle;
+      const facts = $('facts');
+      const add = (label, value) => {
+        const span = make('span');
+        span.append(label + ' ', make('b', '', value));
+        facts.appendChild(span);
+      };
+      facts.replaceChildren();
+      add('Uptime', duration(b.uptimeSec));
+      add('Node', b.node);
+      add('Check cycle', c.running ? 'running…' : 'last ' + ago(c.lastEnd) + ', next ' + inFuture(c.nextAt));
+      add('Interval', Math.round(c.intervalMs / 60000) + ' min');
+      add('Playlist requests', String(b.stats.playRequests));
+      add('Token refreshes', String(b.stats.tokenRefreshes));
+      add('CDN switches refused', String(b.stats.cdnSwitchRefusals));
+      add('Proxy errors', String(b.stats.proxyErrors));
+    }
+
+    function matches(ch) {
+      if (query && !ch.name.toLowerCase().includes(query)) return false;
+      if (filter === 'problems') return ['slow', 'stalled', 'failing', 'down'].includes(ch.status);
+      return true;
+    }
+
+    function renderRows() {
+      const rows = $('rows');
+      rows.replaceChildren();
+      const list = data.channels.filter(matches);
+      const none = $('no-rows');
+      none.hidden = list.length > 0;
+      none.textContent = data.channels.length
+        ? 'No channels match.'
+        : 'No channels to show yet. The first check starts shortly after the bridge boots.';
+
+      for (const ch of list) {
+        const tr = make('tr');
+        tr.appendChild(make('td', 'name', ch.name));
+
+        const status = make('td');
+        status.appendChild(make('span', 'pill ' + ch.status, ch.status));
+        tr.appendChild(status);
+
+        tr.appendChild(make('td', 'num', ch.latencyMs == null ? '—' : (ch.latencyMs / 1000).toFixed(1) + 's'));
+        tr.appendChild(make('td', 'num', ago(ch.lastCheck)));
+
+        const hist = make('td');
+        const strip = make('span', 'hist');
+        for (const code of ch.history) strip.appendChild(make('i', code));
+        hist.appendChild(strip);
+        tr.appendChild(hist);
+
+        const err = make('td', 'err', ch.lastError || '');
+        if (ch.lastError) err.title = ch.lastError + (ch.stage ? ' (' + ch.stage + ')' : '');
+        tr.appendChild(err);
+
+        const action = make('td');
+        const btn = make('button', 'btn ghost small', 'Recheck');
+        btn.addEventListener('click', () => recheck(ch.id, btn));
+        action.appendChild(btn);
+        tr.appendChild(action);
+
+        rows.appendChild(tr);
+      }
+    }
+
+    function renderEvents() {
+      const list = $('events');
+      list.replaceChildren();
+      if (!data.events.length) {
+        list.appendChild(make('li', 'empty', 'No events yet.'));
+        return;
+      }
+      for (const ev of data.events) {
+        const li = make('li', ev.level);
+        li.append(make('time', '', clock(ev.t)), make('span', 'msg', ev.message));
+        list.appendChild(li);
+      }
+    }
+
+    function render() {
+      $('subtitle').textContent = 'Updated ' + new Date(data.now).toLocaleTimeString([], { hour12: false });
+      const banner = $('banner');
+      if (data.sourceDown) {
+        banner.textContent = 'The source website looks unreachable. Most channels cannot be resolved right now.';
+        banner.classList.add('show');
+      } else if (!data.bridge.monitorEnabled) {
+        banner.textContent = 'The health monitor is disabled (MONITOR_ENABLED=0).';
+        banner.classList.add('show');
+      } else {
+        banner.classList.remove('show');
+      }
+      renderCards();
+      renderFacts();
+      renderRows();
+      renderEvents();
+    }
+
+    async function load() {
+      try {
+        const res = await fetch('/api/status', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        data = await res.json();
+        render();
+      } catch (err) {
+        const banner = $('banner');
+        banner.textContent = 'Cannot reach the bridge: ' + err.message;
+        banner.classList.add('show');
+      }
+    }
+
+    async function post(url) {
+      const res = await fetch(url, { method: 'POST' });
+      let body = {};
+      try { body = await res.json(); } catch (_) {}
+      if (!res.ok) throw new Error(body.error || 'HTTP ' + res.status);
+      return body;
+    }
+
+    async function recheck(id, btn) {
+      btn.disabled = true;
+      try {
+        await post('/api/check/' + encodeURIComponent(id));
+        await load();
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    $('check-all').addEventListener('click', async () => {
+      const btn = $('check-all');
+      btn.disabled = true;
+      try {
+        await post('/api/check-now');
+        toast('Check started');
+        setTimeout(load, 1500);
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        setTimeout(() => { btn.disabled = false; }, 3000);
+      }
+    });
+
+    $('search').addEventListener('input', e => {
+      query = e.target.value.trim().toLowerCase();
+      if (data) renderRows();
+    });
+
+    document.querySelectorAll('[data-filter]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        filter = btn.dataset.filter;
+        document.querySelectorAll('[data-filter]').forEach(b => b.classList.toggle('active', b === btn));
+        if (data) renderRows();
+      });
+    });
+
+    load();
+    setInterval(load, REFRESH_MS);
+  </script>
+</body>
+</html>

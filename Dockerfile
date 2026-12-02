@@ -5,7 +5,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev
 
-COPY index.js scraper.js iptv-bridge.js ./
+COPY index.js scraper.js iptv-bridge.js monitor.js dashboard.html ./
 COPY scripts ./scripts
 COPY public ./public
 

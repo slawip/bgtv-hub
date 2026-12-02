@@ -5,7 +5,10 @@ const axios = require('axios');
 const dns = require('dns').promises;
 const ipaddr = require('ipaddr.js');
 const { pipeline } = require('stream');
+const fs = require('fs');
+const path = require('path');
 const { getCatalog, getStream } = require('./scraper');
+const { createMonitor } = require('./monitor');
 
 const app = express();
 app.disable('x-powered-by');
@@ -22,6 +25,16 @@ const HEADERS = {
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
+
+// Counters shown on the dashboard.
+const startedAt = Date.now();
+const stats = {
+  playRequests: 0,
+  proxyRequests: 0,
+  tokenRefreshes: 0,
+  cdnSwitchRefusals: 0,
+  proxyErrors: 0
+};
 
 // ---------------------------------------------------------------------------
 // Sticky stream resolution.
@@ -263,6 +276,8 @@ async function findFreshResource(channelId, originalTarget) {
   const freshPlaylistTarget = new URL(freshPlaylistUrl);
 
   if (freshPlaylistTarget.hostname.toLowerCase() !== originalHost) {
+    stats.cdnSwitchRefusals++;
+
     // The forced refresh landed on another CDN host. Don't keep it cached,
     // so the next /play reload re-resolves instead of pinning a bad host.
     streamCache.delete(channelId);
@@ -386,6 +401,7 @@ app.get('/playlist.m3u', async (req, res) => {
 // Resolve a BGTV channel and return its rewritten HLS playlist.
 app.get('/play/:id', async (req, res) => {
   const id = req.params.id;
+  stats.playRequests++;
 
   try {
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
@@ -421,6 +437,7 @@ app.get('/play/:id', async (req, res) => {
 // Proxy HLS playlists and segments, with one authentication refresh retry.
 app.get('/proxy/:id', async (req, res) => {
   const channelId = req.params.id;
+  stats.proxyRequests++;
   const controller = new AbortController();
   let clientDisconnected = false;
 
@@ -469,6 +486,8 @@ app.get('/proxy/:id', async (req, res) => {
       console.log(
         `Authentication rejected for ${channelId} (HTTP ${status}). Refreshing stream URL.`
       );
+
+      stats.tokenRefreshes++;
 
       const refreshedUrl = await findFreshResource(channelId, target);
 
@@ -544,6 +563,7 @@ app.get('/proxy/:id', async (req, res) => {
   } catch (err) {
     if (clientDisconnected || controller.signal.aborted) return;
 
+    stats.proxyErrors++;
     console.error('Proxy error:', err.message);
 
     if (!res.headersSent && !res.destroyed) {
@@ -554,7 +574,107 @@ app.get('/proxy/:id', async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Health monitor and dashboard (home network only: there is no login).
+// ---------------------------------------------------------------------------
+const MONITOR_ENABLED = process.env.MONITOR_ENABLED !== '0';
+
+const monitor = createMonitor({
+  getCatalog,
+  fetchChannelPlaylist,
+  safeAxiosGet,
+  intervalMs: Math.max(60 * 1000, Number(process.env.MONITOR_INTERVAL_MS) || 5 * 60 * 1000),
+  concurrency: Math.min(5, Math.max(1, Number(process.env.MONITOR_CONCURRENCY) || 3)),
+  slowMs: Number(process.env.MONITOR_SLOW_MS) || 4000
+});
+
+let lastManualCheck = 0;
+
+// Simple liveness probe for Docker / systemd / scripts.
+app.get('/healthz', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, uptimeSec: Math.round(process.uptime()) });
+});
+
+app.get('/dashboard', (req, res) => {
+  res.set({
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy':
+      "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+      "connect-src 'self'; base-uri 'none'; form-action 'none'"
+  });
+
+  res.sendFile(path.join(__dirname, 'dashboard.html'), err => {
+    if (err && !res.headersSent) {
+      res.status(404).send('dashboard.html not found next to iptv-bridge.js');
+    }
+  });
+});
+
+app.get('/api/status', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+
+  res.json({
+    now: Date.now(),
+    bridge: {
+      startedAt,
+      uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+      node: process.version,
+      monitorEnabled: MONITOR_ENABLED,
+      stats
+    },
+    ...monitor.snapshot()
+  });
+});
+
+// Start a full check of every channel in the background.
+app.post('/api/check-now', (req, res) => {
+  if (!MONITOR_ENABLED) {
+    return res.status(503).json({ error: 'The monitor is disabled.' });
+  }
+
+  if (Date.now() - lastManualCheck < 30 * 1000) {
+    return res.status(429).json({ error: 'Please wait a few seconds before checking again.' });
+  }
+
+  lastManualCheck = Date.now();
+
+  if (!monitor.triggerCycle()) {
+    return res.status(409).json({ error: 'A check is already running.' });
+  }
+
+  res.status(202).json({ started: true });
+});
+
+// Re-check one channel and wait for the result.
+app.post('/api/check/:id', async (req, res) => {
+  if (!MONITOR_ENABLED) {
+    return res.status(503).json({ error: 'The monitor is disabled.' });
+  }
+
+  const id = req.params.id;
+
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+    return res.status(400).json({ error: 'Invalid channel ID.' });
+  }
+
+  try {
+    const found = await monitor.checkOne(id);
+
+    if (!found) return res.status(404).json({ error: 'Unknown channel.' });
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Manual check error:', err.message);
+    res.status(500).json({ error: 'Check failed.' });
+  }
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`IPTV bridge running on port ${PORT}`);
-  console.log(`Playlist: http://YOUR-PC-IP:${PORT}/playlist.m3u`);
+  console.log(`Playlist:  http://YOUR-PC-IP:${PORT}/playlist.m3u`);
+  console.log(`Dashboard: http://YOUR-PC-IP:${PORT}/dashboard`);
+
+  if (MONITOR_ENABLED) monitor.start();
 });

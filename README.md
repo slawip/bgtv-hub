@@ -17,6 +17,7 @@ Bulgarian live TV streaming through Stremio and IPTV players, with an integrated
 - Stable stream per channel: the resolved stream URL is cached until it nears expiry, so live players are not bounced between different upstream servers on every playlist reload
 - Automatic stream URL refresh after authentication failures
 - Protection against unsafe external URLs and redirects
+- Web dashboard and automatic health monitoring of every channel (see below)
 
 ## Requirements
 
@@ -54,6 +55,25 @@ By default, the bridge serves the playlist at `http://localhost:7001/playlist.m3
 | `PORT` | `7000` | Stremio addon | Port of the Stremio addon |
 | `BRIDGE_PORT` | `7001` | OwnTV bridge | Port of the OwnTV IPTV bridge |
 | `PUBLIC_BASE_URL` | *(from request)* | OwnTV bridge | Base URL written into playlists, e.g. `http://192.168.1.50:7001`. Set it when running behind a reverse proxy |
+| `MONITOR_ENABLED` | `1` | OwnTV bridge | Set to `0` to turn the health monitor off |
+| `MONITOR_INTERVAL_MS` | `300000` | OwnTV bridge | Time between check cycles (minimum 60000) |
+| `MONITOR_CONCURRENCY` | `3` | OwnTV bridge | Channels checked in parallel (1-5) |
+| `MONITOR_SLOW_MS` | `4000` | OwnTV bridge | A check slower than this is marked "slow" |
+| `MONITOR_LOG` | `monitor-events.log` | OwnTV bridge | Where the event log is written |
+
+## Dashboard and health monitoring
+
+While the bridge runs, open `http://localhost:7001/dashboard` (or your PC's LAN IP).
+
+The monitor checks every channel the way a player would: it resolves the stream, fetches the playlist and fetches a media segment. For each channel the dashboard shows:
+
+- **Status:** `up`, `slow`, `stalled` (the live playlist is not advancing), `failing` (one failed check) or `down` (two in a row)
+- latency, time of the last check, the result of the last 30 checks and the last error
+- bridge counters (token refreshes, refused CDN switches, proxy errors) and a recent-events list
+
+Status changes are also written to `monitor-events.log` and to the service log. A "sequence went backwards" warning means the upstream site served two different streams for the same channel.
+
+Other endpoints: `GET /healthz` (liveness) and `GET /api/status` (the dashboard's JSON). The dashboard has no login, so keep the bridge on your home network.
 
 ## Running the bridge as a service (systemd, user)
 

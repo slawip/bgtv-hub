@@ -9,3 +9,4 @@ catalog-cache.json
 *.backup-*
 *.before-*
 public/images/tvlogo
+monitor-events.log*

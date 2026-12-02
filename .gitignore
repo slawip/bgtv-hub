@@ -129,3 +129,4 @@ Thumbs.db
 *.before-*
 
 *.bak*
+monitor-events.log*
