@@ -8,7 +8,7 @@ const { pipeline } = require('stream');
 const { getCatalog, getStream } = require('./scraper');
 
 const app = express();
-const PORT = 7001;
+const PORT = Number(process.env.PORT) || 7001;
 const SOURCE = 'https://www.seirsanduk.online/';
 
 const HEADERS = {
@@ -19,6 +19,53 @@ const HEADERS = {
 
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
+const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Sticky stream resolution.
+// Live players reload the playlist every few seconds. If every reload calls
+// getStream() again, the scraper can return a different CDN host/token each
+// time and the player jumps between unrelated streams ("Media sequence
+// changed unexpectedly"). Resolve once per channel and reuse until near expiry.
+// ---------------------------------------------------------------------------
+const streamCache = new Map(); // channelId -> { url, expires }
+const inflight = new Map();    // channelId -> Promise<string|null>
+
+function computeExpiry(url) {
+  const fallback = Date.now() + 5 * 60 * 1000;
+
+  try {
+    const e = Number(new URL(url).searchParams.get('e'));
+
+    if (e > 0) {
+      // `e` looks like a unix-seconds expiry; refresh 60s early, cap at 10 min.
+      return Math.min(e * 1000 - 60 * 1000, Date.now() + 10 * 60 * 1000);
+    }
+  } catch (_) {}
+
+  return fallback;
+}
+
+async function resolveStream(channelId, { force = false } = {}) {
+  if (!force) {
+    const hit = streamCache.get(channelId);
+    if (hit && hit.expires > Date.now()) return hit.url;
+  }
+
+  if (inflight.has(channelId)) return inflight.get(channelId);
+
+  const promise = (async () => {
+    const url = await getStream(channelId);
+
+    if (!url) return null;
+
+    streamCache.set(channelId, { url, expires: computeExpiry(url) });
+    return url;
+  })().finally(() => inflight.delete(channelId));
+
+  inflight.set(channelId, promise);
+  return promise;
+}
 
 // Validate a URL and pin its connection to a verified public IP.
 async function getPublicLookup(target) {
@@ -60,11 +107,16 @@ async function getPublicLookup(target) {
     }
   }
 
-  // Pin the connection to one of the addresses we just validated.
-  const selected = addresses[0];
+  // Pin the connection to a validated address (prefer IPv4).
+  const selected = addresses.find(a => a.family === 4) || addresses[0];
 
-  return (_hostname, _options, callback) => {
-    callback(null, selected.address, selected.family);
+  // Node 20+ may call lookup with { all: true } and expects an array.
+  return (_hostname, opts, callback) => {
+    if (opts && opts.all) {
+      callback(null, [{ address: selected.address, family: selected.family }]);
+    } else {
+      callback(null, selected.address, selected.family);
+    }
   };
 }
 
@@ -195,23 +247,40 @@ function isPlaylist(target, contentType = '') {
     contentType.toLowerCase().includes('mpegurl');
 }
 
-// Find the same resource in a newly resolved playlist.
+// Refresh a resource without switching CDN hosts during playback.
 async function findFreshResource(channelId, originalTarget) {
-  const freshPlaylistUrl = await getStream(channelId);
+  const originalHost = originalTarget.hostname.toLowerCase();
+  const freshPlaylistUrl = await resolveStream(channelId, { force: true });
 
   if (!freshPlaylistUrl) {
     throw new Error('Could not resolve a fresh stream URL.');
   }
 
-  if (/\.m3u8$/i.test(originalTarget.pathname)) {
-    return freshPlaylistUrl;
+  const freshPlaylistTarget = new URL(freshPlaylistUrl);
+
+  if (freshPlaylistTarget.hostname.toLowerCase() !== originalHost) {
+    // The forced refresh landed on another CDN host. Don't keep it cached,
+    // so the next /play reload re-resolves instead of pinning a bad host.
+    streamCache.delete(channelId);
+
+    throw new Error(
+      `Refusing CDN switch during playback (${originalHost} -> ${freshPlaylistTarget.hostname}).`
+    );
   }
 
-  const response = await safeAxiosGet(freshPlaylistUrl, {
+  if (/\.m3u8$/i.test(originalTarget.pathname)) {
+    return freshPlaylistTarget.href;
+  }
+
+  const response = await safeAxiosGet(freshPlaylistTarget.href, {
     responseType: 'text',
     transformResponse: [data => data],
     timeout: 15000
   });
+
+  if (new URL(response.finalUrl).hostname.toLowerCase() !== originalHost) {
+    throw new Error('Refusing playlist redirect to a different CDN host.');
+  }
 
   const originalName = originalTarget.pathname.split('/').pop();
   const lines = response.data.split(/\r?\n/);
@@ -234,14 +303,19 @@ async function findFreshResource(channelId, originalTarget) {
         const candidateUrl = new URL(candidate, response.finalUrl);
         const candidateName = candidateUrl.pathname.split('/').pop();
 
-        if (candidateName === originalName) {
+        if (
+          candidateName === originalName &&
+          candidateUrl.hostname.toLowerCase() === originalHost
+        ) {
           return candidateUrl.href;
         }
       } catch (_) {}
     }
   }
 
-  throw new Error('The original segment is no longer in the refreshed playlist.');
+  throw new Error(
+    'The original segment is unavailable on the current CDN host.'
+  );
 }
 
 // Export the channel list as M3U.
@@ -271,14 +345,14 @@ app.get('/playlist.m3u', async (req, res) => {
 
 // Resolve a BGTV channel and return its rewritten HLS playlist.
 app.get('/play/:id', async (req, res) => {
-  try {
-    const id = req.params.id;
+  const id = req.params.id;
 
+  try {
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
       return res.status(400).send('Invalid channel ID');
     }
 
-    const streamUrl = await getStream(id);
+    const streamUrl = await resolveStream(id);
 
     if (!streamUrl) {
       return res.status(502).send('Could not resolve this channel.');
@@ -300,6 +374,9 @@ app.get('/play/:id', async (req, res) => {
     res.type('application/vnd.apple.mpegurl').send(playlist);
   } catch (err) {
     console.error('Playback error:', err.message);
+
+    // Drop the cached URL so the next request re-resolves a fresh one.
+    streamCache.delete(id);
 
     if (!res.headersSent && !res.destroyed) {
       res.status(502).send('Could not load the channel stream.');
@@ -323,8 +400,6 @@ app.get('/proxy/:id', async (req, res) => {
       controller.abort();
     }
   };
-
-  req.on('aborted', abortUpstream);
 
   res.on('close', () => {
     if (!res.writableEnded) abortUpstream();
@@ -386,8 +461,16 @@ app.get('/proxy/:id', async (req, res) => {
 
     if (isPlaylist(target, contentType)) {
       const chunks = [];
+      let received = 0;
 
       for await (const chunk of response.data) {
+        received += chunk.length;
+
+        if (received > MAX_PLAYLIST_BYTES) {
+          response.data.destroy();
+          throw new Error('Playlist too large.');
+        }
+
         chunks.push(chunk);
       }
 
