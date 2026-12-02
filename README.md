@@ -14,12 +14,13 @@ Bulgarian live TV streaming through Stremio and IPTV players, with an integrated
 - Dynamically generated M3U playlist
 - HLS playlist and media segment proxying
 - Highest-bandwidth HLS variant selection
+- Stable stream per channel: the resolved stream URL is cached until it nears expiry, so live players are not bounced between different upstream servers on every playlist reload
 - Automatic stream URL refresh after authentication failures
 - Protection against unsafe external URLs and redirects
 
 ## Requirements
 
-- Node.js 18 or newer
+- Node.js 18.17 or newer
 - npm
 
 ## Installation
@@ -41,22 +42,47 @@ npm start
 Start the OwnTV IPTV bridge:
 
 ```bash
-node iptv-bridge.js
+npm run start:bridge
 ```
 
-By default, the bridge serves the playlist at `http://localhost:7001/playlist.m3u`.
+By default, the bridge serves the playlist at `http://localhost:7001/playlist.m3u`. Add that URL to your IPTV player, using your computer's LAN IP instead of `localhost` for other devices.
 
 ## Configuration
 
-The OwnTV bridge port is currently hardcoded and is not configurable through an environment variable.
+| Variable | Default | Used by | Description |
+|----------|---------|---------|-------------|
+| `PORT` | `7000` | Stremio addon | Port of the Stremio addon |
+| `BRIDGE_PORT` | `7001` | OwnTV bridge | Port of the OwnTV IPTV bridge |
+| `PUBLIC_BASE_URL` | *(from request)* | OwnTV bridge | Base URL written into playlists, e.g. `http://192.168.1.50:7001`. Set it when running behind a reverse proxy |
 
-| Setting | Default | Description |
-|----------|---------|-------------|
-| Port | `7001` | Port used by the OwnTV IPTV bridge |
+## Running the bridge as a service (systemd, user)
+
+Create `~/.config/systemd/user/bgtv-bridge.service`:
+
+```ini
+[Unit]
+Description=BGTV IPTV Bridge
+
+[Service]
+Type=simple
+WorkingDirectory=%h/bgtv-hub
+ExecStart=/usr/bin/node %h/bgtv-hub/iptv-bridge.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Then enable it, and allow it to start at boot without an active login:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now bgtv-bridge
+loginctl enable-linger "$USER"
+```
 
 ## Docker
-
-Docker Compose currently runs the Stremio addon only. It does not start the OwnTV IPTV bridge.
 
 Build and start the Stremio addon:
 
@@ -64,7 +90,19 @@ Build and start the Stremio addon:
 docker compose up -d --build
 ```
 
-The add-on will be available at `http://localhost:7000`.
+The addon will be available at `http://localhost:7000`.
+
+The OwnTV bridge is optional and uses a Compose profile:
+
+```bash
+docker compose --profile bridge up -d --build
+```
+
+The playlist will be at `http://localhost:7001/playlist.m3u`. Don't start it on a machine where another bridge already uses port 7001.
+
+## Security
+
+The bridge only needs to be reachable from your local network. It refuses private and internal addresses, but `/proxy` will fetch any public URL it is given, so do not expose port 7001 to the internet (no port forwarding, no public tunnel) unless you add access control in front of it.
 
 ## Disclaimer
 

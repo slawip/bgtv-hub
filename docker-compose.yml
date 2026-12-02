@@ -1,9 +1,31 @@
 services:
   stremio-bgtv:
     build: .
+    image: bgtv-hub
     container_name: stremio-bgtv
     ports:
       - "7000:7000"
     restart: unless-stopped
     environment:
       - PORT=7000
+
+  # Optional OwnTV IPTV bridge. Start it with:
+  #   docker compose --profile bridge up -d --build
+  # Don't run it on a machine where another bridge already uses port 7001.
+  bgtv-bridge:
+    build: .
+    image: bgtv-hub
+    container_name: bgtv-bridge
+    profiles: ["bridge"]
+    command: ["node", "iptv-bridge.js"]
+    ports:
+      - "7001:7001"
+    restart: unless-stopped
+    environment:
+      - BRIDGE_PORT=7001
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7001/playlist.m3u"]
+      interval: 30s
+      timeout: 10s
+      start_period: 15s
+      retries: 3

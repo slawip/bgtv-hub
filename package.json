@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "Bulgarian live TV Stremio addon with an OwnTV IPTV bridge",
   "main": "index.js",
+  "private": true,
+  "engines": {
+    "node": ">=18.17"
+  },
   "scripts": {
     "start": "node index.js",
     "download-images": "node scripts/download-images.js",

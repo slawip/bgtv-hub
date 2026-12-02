@@ -16,6 +16,9 @@ const LOCAL_IMG_BASE = 'http://__host__/images/tvlogo';
 
 const CACHE_FILE = path.join(__dirname, 'catalog-cache.json');
 const CACHE_TTL = 60 * 60 * 1000;
+// When a refresh fails and an old catalogue exists, wait this long before
+// trying the source again instead of retrying on every request.
+const CACHE_RETRY_DELAY = 5 * 60 * 1000;
 
 let catalogCache = null;
 let cacheTimestamp = 0;
@@ -151,6 +154,10 @@ async function getCatalog() {
 
         if (catalogCache && catalogCache.length > 0) {
           console.log('Serving previous cached catalogue.');
+
+          // Back off: the cache counts as fresh for CACHE_RETRY_DELAY.
+          cacheTimestamp = Date.now() - CACHE_TTL + CACHE_RETRY_DELAY;
+
           return catalogCache;
         }
 
@@ -177,7 +184,7 @@ async function getStream(channelId) {
     timeout: 15000,
   });
 
-  const html = resp.data;
+  const html = typeof resp.data === 'string' ? resp.data : '';
 
   const match = html.match(/file:\s*['"](https?:\/\/[^'"]+\.m3u8[^'"]*)['"]/);
   if (match) return match[1];

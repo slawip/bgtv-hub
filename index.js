@@ -6,6 +6,8 @@ const { addonBuilder } = require('stremio-addon-sdk');
 const getRouter = require('stremio-addon-sdk/src/getRouter');
 const { getCatalog, getChannelById, getStream } = require('./scraper');
 
+const PORT = process.env.PORT || 7000;
+
 const manifest = {
   id: 'org.custom.bgtv',
   version: '1.0.0',
@@ -26,7 +28,7 @@ builder.defineCatalogHandler(async ({ type, id }) => {
   if (type !== 'tv' || id !== 'bg_tv') return { metas: [] };
   try {
     const metas = await getCatalog();
-    return { metas };
+    return { metas, cacheMaxAge: 3600 };
   } catch (err) {
     console.error('Catalog error:', err.message);
     return { metas: [] };
@@ -49,6 +51,7 @@ builder.defineMetaHandler(async ({ type, id }) => {
         logo: channel.logo,
         description: `Watch ${channel.name} live.`,
       },
+      cacheMaxAge: 3600,
     };
   } catch (err) {
     console.error('Meta error:', err.message);
@@ -86,13 +89,22 @@ const addonInterface = builder.getInterface();
 const addonRouter = getRouter(addonInterface);
 
 const app = express();
+app.disable('x-powered-by');
+
+// Only accept plausible host names; anything else falls back to localhost so
+// a crafted Host header can't inject characters into the JSON we rewrite.
+const SAFE_HOST = /^[A-Za-z0-9.\-:\[\]]+$/;
 
 // Rewrite __host__ placeholder in JSON responses to the actual request host.
 // The SDK uses res.end() directly, so we intercept there.
 // This lets image URLs work correctly from any device (localhost, LAN IP, domain).
 app.use((req, res, next) => {
-  const host = req.headers.host || `localhost:${process.env.PORT || 7000}`;
-  const proto = req.headers['x-forwarded-proto'] || 'http';
+  const rawHost = req.headers.host || '';
+  const host = SAFE_HOST.test(rawHost) ? rawHost : `localhost:${PORT}`;
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim();
+  const proto = forwardedProto === 'https' ? 'https' : 'http';
   const origin = `${proto}://${host}`;
   const _end = res.end.bind(res);
   res.end = (data, encoding, callback) => {
@@ -116,7 +128,6 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Addon routes (/manifest.json, /catalog/…, /meta/…, /stream/…)
 app.use(addonRouter);
 
-const PORT = process.env.PORT || 7000;
 app.listen(PORT, () => {
   console.log(`Addon running at http://localhost:${PORT}`);
   console.log(`Manifest: http://localhost:${PORT}/manifest.json`);

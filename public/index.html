@@ -277,6 +277,8 @@
       font-size: 0.8rem;
       color: var(--muted);
     }
+    footer a { color: var(--accent-bright); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
 
     /* ── DIVIDER ── */
     .divider {
@@ -290,15 +292,15 @@
 
   <!-- HERO -->
   <section class="hero">
-    
+
     <div class="hero-title-row">
       <img src="/images/logo.png" alt="BG Live TV Logo" class="hero-logo" />
       <h1>BG Live TV</h1>
     </div>
     <br/>
-    <div class="badge">Stremio Addon</div> 
-      
-    <p> 65+ Bulgarian live TV channels — BTV, BNT, Nova, Eurosport, Max Sport and more — directly in Stremio. Free, no account needed.</p>
+    <div class="badge">Stremio Addon</div>
+
+    <p>65+ Bulgarian live TV channels — BTV, BNT, Nova, Eurosport, Max Sport and more — directly in Stremio. Free, no account needed.</p>
 
     <div class="install-box">
       <div class="install-label">Manifest URL</div>
@@ -386,7 +388,9 @@
 
   <footer>
     BG Live TV Stremio Addon &mdash; self-hosted, open source &mdash;
-    <a href="https://github.com/hjelev/bgtv-stremio" target="_blank" rel="noopener" style="color:var(--accent-bright);text-decoration:none;">GitHub</a>
+    <a href="https://github.com/slawip/bgtv-hub" target="_blank" rel="noopener">GitHub</a>
+    &mdash; based on
+    <a href="https://github.com/hjelev/bgtv-stremio" target="_blank" rel="noopener">BGTV Stremio</a>
   </footer>
 
   <script>
@@ -395,34 +399,93 @@
     document.getElementById('manifest-url').textContent = manifestUrl;
     document.getElementById('stremio-link').href = 'stremio://' + window.location.host + '/manifest.json';
 
+    // navigator.clipboard only exists on HTTPS or localhost, so a LAN address
+    // like http://192.168.x.x:7000 needs the textarea fallback.
+    function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text);
+      }
+
+      return new Promise((resolve, reject) => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+
+        try {
+          if (document.execCommand('copy')) resolve();
+          else reject(new Error('Copy command failed'));
+        } catch (err) {
+          reject(err);
+        } finally {
+          document.body.removeChild(ta);
+        }
+      });
+    }
+
     function copyUrl() {
-      navigator.clipboard.writeText(manifestUrl).then(() => {
-        const btn = document.getElementById('copy-btn');
+      const btn = document.getElementById('copy-btn');
+
+      copyText(manifestUrl).then(() => {
         btn.textContent = 'Copied!';
         btn.classList.add('copied');
         setTimeout(() => {
           btn.textContent = 'Copy';
           btn.classList.remove('copied');
         }, 2000);
+      }).catch(() => {
+        btn.textContent = 'Press Ctrl+C';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
       });
     }
 
-    // Load channels from the catalog endpoint
+    // Load channels from the catalog endpoint. Channel names come from a
+    // third-party site, so build the cards with DOM APIs, never innerHTML.
     fetch('/catalog/tv/bg_tv.json')
       .then(r => r.json())
       .then(data => {
         const grid = document.getElementById('channels-grid');
         const metas = data.metas || [];
-        if (!metas.length) { grid.innerHTML = '<p class="channels-loader">No channels found.</p>'; return; }
-        grid.innerHTML = metas.map(ch => `
-          <div class="channel-card">
-            <img src="${ch.logo}" alt="${ch.name}" loading="lazy" onerror="this.style.display='none'">
-            <span>${ch.name}</span>
-          </div>
-        `).join('');
+
+        grid.replaceChildren();
+
+        if (!metas.length) {
+          const msg = document.createElement('p');
+          msg.className = 'channels-loader';
+          msg.textContent = 'No channels found.';
+          grid.appendChild(msg);
+          return;
+        }
+
+        for (const ch of metas) {
+          const card = document.createElement('div');
+          card.className = 'channel-card';
+
+          if (ch.logo) {
+            const img = document.createElement('img');
+            img.src = ch.logo;
+            img.alt = ch.name || '';
+            img.loading = 'lazy';
+            img.addEventListener('error', () => { img.style.display = 'none'; });
+            card.appendChild(img);
+          }
+
+          const label = document.createElement('span');
+          label.textContent = ch.name || '';
+          card.appendChild(label);
+
+          grid.appendChild(card);
+        }
       })
       .catch(() => {
-        document.getElementById('channels-grid').innerHTML = '<p class="channels-loader">Could not load channels.</p>';
+        const grid = document.getElementById('channels-grid');
+        const msg = document.createElement('p');
+        msg.className = 'channels-loader';
+        msg.textContent = 'Could not load channels.';
+        grid.replaceChildren(msg);
       });
   </script>
 </body>

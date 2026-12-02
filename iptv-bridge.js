@@ -8,7 +8,9 @@ const { pipeline } = require('stream');
 const { getCatalog, getStream } = require('./scraper');
 
 const app = express();
-const PORT = Number(process.env.PORT) || 7001;
+app.disable('x-powered-by');
+const PORT = Number(process.env.BRIDGE_PORT) || 7001;
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
 const SOURCE = 'https://www.seirsanduk.online/';
 
 const HEADERS = {
@@ -239,6 +241,8 @@ function rewritePlaylist(content, sourceUrl, localBase, channelId) {
 }
 
 function getLocalBase(req) {
+  if (PUBLIC_BASE_URL) return PUBLIC_BASE_URL;
+
   return `${req.protocol}://${req.get('host')}`;
 }
 
@@ -318,6 +322,37 @@ async function findFreshResource(channelId, originalTarget) {
   );
 }
 
+// Fetch a channel's playlist from the cached stream URL. If the cached URL has
+// expired (401/403/404/410), resolve a fresh one once and retry.
+async function fetchChannelPlaylist(id) {
+  const options = {
+    responseType: 'text',
+    transformResponse: [data => data],
+    timeout: 20000
+  };
+
+  let streamUrl = await resolveStream(id);
+
+  if (!streamUrl) return null;
+
+  try {
+    return await safeAxiosGet(streamUrl, options);
+  } catch (err) {
+    const status = err.response?.status;
+
+    if (![401, 403, 404, 410].includes(status)) throw err;
+
+    console.log(`Cached stream for ${id} rejected (HTTP ${status}). Resolving a new one.`);
+
+    streamCache.delete(id);
+    streamUrl = await resolveStream(id, { force: true });
+
+    if (!streamUrl) return null;
+
+    return safeAxiosGet(streamUrl, options);
+  }
+}
+
 // Export the channel list as M3U.
 app.get('/playlist.m3u', async (req, res) => {
   try {
@@ -326,7 +361,12 @@ app.get('/playlist.m3u', async (req, res) => {
 
     const entries = channels.map(channel => {
       const id = channel.id.replace(/^bgtv_/, '');
-      const logo = channel.logo || '';
+      // The addon stores local logos behind a __host__ placeholder that only
+      // index.js rewrites; the bridge serves no images, so use the source URL.
+      const logo = (channel.logo || '').replace(
+        /^http:\/\/__host__\/images\/tvlogo\//,
+        `${SOURCE}images/tvlogo/`
+      );
       const name = channel.name.replace(/[\r\n"]/g, ' ');
 
       return (
@@ -352,17 +392,11 @@ app.get('/play/:id', async (req, res) => {
       return res.status(400).send('Invalid channel ID');
     }
 
-    const streamUrl = await resolveStream(id);
+    const response = await fetchChannelPlaylist(id);
 
-    if (!streamUrl) {
+    if (!response) {
       return res.status(502).send('Could not resolve this channel.');
     }
-
-    const response = await safeAxiosGet(streamUrl, {
-      responseType: 'text',
-      transformResponse: [data => data],
-      timeout: 20000
-    });
 
     const playlist = rewritePlaylist(
       response.data,
