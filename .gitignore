@@ -127,3 +127,5 @@ Thumbs.db
 # Local development backups
 *.backup-*
 *.before-*
+
+*.bak*
