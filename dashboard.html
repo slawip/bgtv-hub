@@ -232,6 +232,7 @@
       add('Playlist requests', String(b.stats.playRequests));
       add('Token refreshes', String(b.stats.tokenRefreshes));
       add('CDN switches refused', String(b.stats.cdnSwitchRefusals));
+      add('Stream host switches', String(b.stats.streamHostSwitches));
       add('Proxy errors', String(b.stats.proxyErrors));
     }
 
@@ -300,7 +301,7 @@
       $('subtitle').textContent = 'Updated ' + new Date(data.now).toLocaleTimeString([], { hour12: false });
       const banner = $('banner');
       if (data.sourceDown) {
-        banner.textContent = 'The source website looks unreachable. Most channels cannot be resolved right now.';
+        banner.textContent = 'Most channels cannot be resolved: the source website is unreachable or has changed its pages.';
         banner.classList.add('show');
       } else if (!data.bridge.monitorEnabled) {
         banner.textContent = 'The health monitor is disabled (MONITOR_ENABLED=0).';

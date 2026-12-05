@@ -33,28 +33,45 @@ const stats = {
   proxyRequests: 0,
   tokenRefreshes: 0,
   cdnSwitchRefusals: 0,
-  proxyErrors: 0
+  proxyErrors: 0,
+  streamHostSwitches: 0
 };
 
 // ---------------------------------------------------------------------------
 // Sticky stream resolution.
-// Live players reload the playlist every few seconds. If every reload calls
-// getStream() again, the scraper can return a different CDN host/token each
-// time and the player jumps between unrelated streams ("Media sequence
-// changed unexpectedly"). Resolve once per channel and reuse until near expiry.
+// The source site hands out a random CDN node on every lookup, and each node
+// numbers its playlists differently (MEDIA-SEQUENCE values can be thousands
+// apart). A player that is moved between nodes mid-playback stalls and
+// re-buffers. So each channel keeps its URL until shortly before the token
+// expires, and when a refresh is needed we ask again until the source returns
+// the same CDN node as before.
 // ---------------------------------------------------------------------------
 const streamCache = new Map(); // channelId -> { url, expires }
+const lastHosts = new Map();   // channelId -> CDN host last used (survives cache resets)
 const inflight = new Map();    // channelId -> Promise<string|null>
 
+const STREAM_CACHE_MAX_MS =
+  Math.max(5, Number(process.env.STREAM_CACHE_MAX_MIN) || 360) * 60 * 1000;
+const SAME_HOST_TRIES = 5;
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch (_) {
+    return null;
+  }
+}
+
 function computeExpiry(url) {
-  const fallback = Date.now() + 5 * 60 * 1000;
+  const fallback = Date.now() + 30 * 60 * 1000;
 
   try {
     const e = Number(new URL(url).searchParams.get('e'));
 
     if (e > 0) {
-      // `e` looks like a unix-seconds expiry; refresh 60s early, cap at 10 min.
-      return Math.min(e * 1000 - 60 * 1000, Date.now() + 10 * 60 * 1000);
+      // `e` is a unix-seconds expiry: refresh 5 minutes early, never hold a
+      // URL longer than STREAM_CACHE_MAX_MS.
+      return Math.min(e * 1000 - 5 * 60 * 1000, Date.now() + STREAM_CACHE_MAX_MS);
     }
   } catch (_) {}
 
@@ -70,10 +87,31 @@ async function resolveStream(channelId, { force = false } = {}) {
   if (inflight.has(channelId)) return inflight.get(channelId);
 
   const promise = (async () => {
-    const url = await getStream(channelId);
+    let url = await getStream(channelId);
 
     if (!url) return null;
 
+    const preferred = lastHosts.get(channelId);
+
+    // Got a different CDN node than before: ask again a few times to get the
+    // original one back.
+    if (preferred && hostOf(url) !== preferred) {
+      for (let i = 0; i < SAME_HOST_TRIES; i++) {
+        const retry = await getStream(channelId).catch(() => null);
+
+        if (retry && hostOf(retry) === preferred) {
+          url = retry;
+          break;
+        }
+      }
+
+      if (hostOf(url) !== preferred) {
+        stats.streamHostSwitches++;
+        console.log(`Stream for ${channelId} moved from ${preferred} to ${hostOf(url)}.`);
+      }
+    }
+
+    lastHosts.set(channelId, hostOf(url));
     streamCache.set(channelId, { url, expires: computeExpiry(url) });
     return url;
   })().finally(() => inflight.delete(channelId));

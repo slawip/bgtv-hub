@@ -99,7 +99,7 @@ function createMonitor({
   let lastCycleEnd = 0;
   let nextCycleAt = 0;
   let sourceDown = false;
-  let cycleStats = { checked: 0, sourceNetworkErrors: 0 };
+  let cycleStats = { checked: 0, sourceNetworkErrors: 0, sourceFailures: 0 };
 
   // ---- event log ---------------------------------------------------------
 
@@ -250,13 +250,17 @@ function createMonitor({
         ok: false,
         stage,
         error: describeError(err),
-        networkSource: stage === 'source' && !(err && err.response),
+        // Only a genuine network error counts as "unreachable"; our own
+        // "No stream URL found" means the site answered but had no usable stream.
+        networkSource:
+          stage === 'source' && !(err && err.response) && !!(err && (err.code || err.isAxiosError)),
         latencyMs: Date.now() - started
       };
     }
 
     cycleStats.checked++;
     if (result.networkSource) cycleStats.sourceNetworkErrors++;
+    if (result.stage === 'source' && !result.ok) cycleStats.sourceFailures++;
 
     applyResult(state, result);
   }
@@ -332,16 +336,22 @@ function createMonitor({
   // ---- scheduling --------------------------------------------------------
 
   function evaluateSource() {
-    const down =
-      cycleStats.checked > 0 &&
-      cycleStats.sourceNetworkErrors / cycleStats.checked > 0.5;
+    const half = cycleStats.checked / 2;
+    const unreachable = cycleStats.checked > 0 && cycleStats.sourceNetworkErrors > half;
+    const broken = cycleStats.checked > 0 && cycleStats.sourceFailures > half;
+    const problem = unreachable || broken;
 
-    if (down && !sourceDown) {
+    if (problem && !sourceDown) {
       sourceDown = true;
-      logEvent('error', 'Source website is unreachable: most channels could not be resolved');
-    } else if (!down && sourceDown) {
+      logEvent(
+        'error',
+        unreachable
+          ? 'Source website is unreachable: most channels could not be resolved'
+          : 'Most channels cannot be resolved: the source website may have changed its pages'
+      );
+    } else if (!problem && sourceDown) {
       sourceDown = false;
-      logEvent('info', 'Source website is reachable again');
+      logEvent('info', 'Channels can be resolved from the source website again');
     }
   }
 
@@ -357,7 +367,7 @@ function createMonitor({
 
     cycleRunning = true;
     lastCycleStart = Date.now();
-    cycleStats = { checked: 0, sourceNetworkErrors: 0 };
+    cycleStats = { checked: 0, sourceNetworkErrors: 0, sourceFailures: 0 };
 
     try {
       const list = await getCatalog();

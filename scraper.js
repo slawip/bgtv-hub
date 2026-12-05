@@ -20,6 +20,46 @@ const CACHE_TTL = 60 * 60 * 1000;
 // trying the source again instead of retrying on every request.
 const CACHE_RETRY_DELAY = 5 * 60 * 1000;
 
+// The source site has served one placeholder stream on every channel page.
+// If the same host+path comes back for several different channels it cannot
+// be right for all of them, so it is treated as a placeholder and refused
+// (better an error than the wrong channel).
+const SAME_STREAM_LIMIT = 3;
+const streamOwners = new Map(); // host+path -> Set of channel ids
+const placeholderStreams = new Set();
+
+function acceptStream(channelId, url) {
+  let key;
+
+  try {
+    const parsed = new URL(url);
+    key = parsed.hostname.toLowerCase() + parsed.pathname;
+  } catch (_) {
+    return null;
+  }
+
+  if (placeholderStreams.has(key)) return null;
+
+  let owners = streamOwners.get(key);
+
+  if (!owners) {
+    owners = new Set();
+    streamOwners.set(key, owners);
+  }
+
+  owners.add(channelId);
+
+  if (owners.size >= SAME_STREAM_LIMIT) {
+    placeholderStreams.add(key);
+    console.warn(
+      `The source returned the same stream (${key}) for ${owners.size} different channels; treating it as a placeholder.`
+    );
+    return null;
+  }
+
+  return url;
+}
+
 let catalogCache = null;
 let cacheTimestamp = 0;
 let refreshPromise = null;
@@ -187,10 +227,10 @@ async function getStream(channelId) {
   const html = typeof resp.data === 'string' ? resp.data : '';
 
   const match = html.match(/file:\s*['"](https?:\/\/[^'"]+\.m3u8[^'"]*)['"]/);
-  if (match) return match[1];
+  if (match) return acceptStream(channelId, match[1]);
 
   const fallback = html.match(/['"](https?:\/\/[^'"]+\.m3u8[^'"]*)['"]/);
-  if (fallback) return fallback[1];
+  if (fallback) return acceptStream(channelId, fallback[1]);
 
   return null;
 }

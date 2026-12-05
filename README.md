@@ -14,7 +14,7 @@ Bulgarian live TV streaming through Stremio and IPTV players, with an integrated
 - Dynamically generated M3U playlist
 - HLS playlist and media segment proxying
 - Highest-bandwidth HLS variant selection
-- Stable stream per channel: the resolved stream URL is cached until it nears expiry, so live players are not bounced between different upstream servers on every playlist reload
+- Stable stream per channel: the source site hands out a random CDN node on every lookup and each node numbers its playlist differently, so the bridge keeps a channel on one node until its token nears expiry, and asks again for the same node when it has to refresh
 - Automatic stream URL refresh after authentication failures
 - Protection against unsafe external URLs and redirects
 - Web dashboard and automatic health monitoring of every channel (see below)
@@ -60,6 +60,7 @@ By default, the bridge serves the playlist at `http://localhost:7001/playlist.m3
 | `MONITOR_CONCURRENCY` | `3` | OwnTV bridge | Channels checked in parallel (1-5) |
 | `MONITOR_SLOW_MS` | `4000` | OwnTV bridge | A check slower than this is marked "slow" |
 | `MONITOR_LOG` | `monitor-events.log` | OwnTV bridge | Where the event log is written |
+| `STREAM_CACHE_MAX_MIN` | `360` | OwnTV bridge | Longest time (minutes) a channel keeps the same upstream stream URL before it is re-resolved |
 
 ## Dashboard and health monitoring
 
