@@ -14,7 +14,7 @@ const app = express();
 app.disable('x-powered-by');
 const PORT = Number(process.env.BRIDGE_PORT) || 7001;
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-const SOURCE = 'https://www.seirsanduk.online/';
+const SOURCE = 'https://www.seirsanduk.us/';
 
 const HEADERS = {
   'User-Agent':
@@ -501,13 +501,24 @@ app.get('/proxy/:id', async (req, res) => {
 
     let target = new URL(req.query.url);
 
+    const requestHeaders = { ...HEADERS };
+
+    if (req.headers.range) {
+      requestHeaders.Range = req.headers.range;
+    }
+
+    if (req.headers['if-range']) {
+      requestHeaders['If-Range'] = req.headers['if-range'];
+    }
+
     let response;
 
     try {
       response = await safeAxiosGet(target.href, {
         responseType: 'stream',
         timeout: 20000,
-        signal: controller.signal
+        signal: controller.signal,
+        headers: requestHeaders
       });
       target = new URL(response.finalUrl);
     } catch (err) {
@@ -536,7 +547,8 @@ app.get('/proxy/:id', async (req, res) => {
       response = await safeAxiosGet(target.href, {
         responseType: 'stream',
         timeout: 20000,
-        signal: controller.signal
+        signal: controller.signal,
+        headers: requestHeaders
       });
       target = new URL(response.finalUrl);
 
@@ -580,8 +592,21 @@ app.get('/proxy/:id', async (req, res) => {
       return;
     }
 
-    if (contentType) {
-      res.set('Content-Type', contentType);
+    // Preserve upstream status and headers needed for partial content.
+    res.status(response.status);
+
+    for (const header of [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'cache-control',
+      'etag',
+      'last-modified'
+    ]) {
+      if (response.headers[header]) {
+        res.set(header, response.headers[header]);
+      }
     }
 
     pipeline(response.data, res, err => {
