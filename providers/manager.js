@@ -2,84 +2,99 @@
 
 class ProviderManager {
   constructor(options = {}) {
-    this.providers = new Map();
+    this.providers = [];
+
     this.resolutionHealth = new Map();
     this.playbackHealth = new Map();
 
-    this.now = options.now || Date.now;
+    this.now = options.now || (() => Date.now());
+
     this.cooldownMs = options.cooldownMs ?? 30000;
     this.maxCooldownMs = options.maxCooldownMs ?? 300000;
   }
 
   register(provider) {
-    if (
-      !provider ||
-      !provider.id ||
-      typeof provider.resolve !== 'function'
-    ) {
-      throw new Error('Invalid provider definition.');
+    if (!provider || typeof provider.id !== 'string' || !provider.id) {
+      throw new Error('Provider must have a valid ID.');
     }
 
-    if (this.providers.has(provider.id)) {
+    if (typeof provider.resolve !== 'function') {
+      throw new Error(`Provider ${provider.id} must implement resolve().`);
+    }
+
+    if (this.providers.some(item => item.id === provider.id)) {
       throw new Error(`Provider already registered: ${provider.id}`);
     }
 
-    this.providers.set(provider.id, provider);
+    this.providers.push(provider);
+
+    return provider;
   }
 
   getProviders() {
-    return [...this.providers.values()]
-      .sort((a, b) => a.priority - b.priority);
+    return [...this.providers].sort(
+      (a, b) => (a.priority ?? 100) - (b.priority ?? 100)
+    );
   }
 
   getHealthKey(providerId, channelId) {
     return `${providerId}:${channelId}`;
   }
 
-  updateStageHealth(store, providerId, channelId, success, error, latencyMs) {
+  updateStageHealth(map, providerId, channelId, success, latency, error) {
     const key = this.getHealthKey(providerId, channelId);
-    const previous = store.get(key) || {};
-    const timestamp = this.now();
+    const previous = map.get(key) || {
+      status: 'unknown',
+      failures: 0,
+      successes: 0,
+      latency: null,
+      lastSuccess: null,
+      lastFailure: null,
+      cooldownUntil: 0,
+      error: null
+    };
+
+    const now = this.now();
 
     if (success) {
-      store.set(key, {
+      map.set(key, {
+        ...previous,
         status: 'up',
-        latencyMs: latencyMs ?? null,
-        lastSuccess: timestamp,
-        lastFailure: previous.lastFailure || null,
         failures: 0,
-        cooldownUntil: null,
+        successes: previous.successes + 1,
+        latency: latency ?? previous.latency,
+        lastSuccess: now,
+        cooldownUntil: 0,
         error: null
       });
 
       return;
     }
 
-    const failures = (previous.failures || 0) + 1;
+    const failures = previous.failures + 1;
+
     const cooldown = Math.min(
-      this.cooldownMs * (2 ** (failures - 1)),
+      this.cooldownMs * Math.pow(2, failures - 1),
       this.maxCooldownMs
     );
 
-    store.set(key, {
+    map.set(key, {
+      ...previous,
       status: 'down',
-      latencyMs: null,
-      lastSuccess: previous.lastSuccess || null,
-      lastFailure: timestamp,
       failures,
-      cooldownUntil: timestamp + cooldown,
-      error: String(error?.message || error).slice(0, 200)
+      lastFailure: now,
+      cooldownUntil: now + cooldown,
+      error: String(error?.message || error || 'Unknown error').slice(0, 200)
     });
   }
 
-  recordSuccess(providerId, channelId, latencyMs) {
+  recordSuccess(providerId, channelId, latency) {
     this.updateStageHealth(
       this.resolutionHealth,
       providerId,
       channelId,
       true,
-      null,
-      latencyMs
+      latency
     );
   }
 
@@ -89,18 +104,18 @@ class ProviderManager {
       providerId,
       channelId,
       false,
+      null,
       error
     );
   }
 
-  recordPlaybackSuccess(providerId, channelId, latencyMs) {
+  recordPlaybackSuccess(providerId, channelId, latency) {
     this.updateStageHealth(
       this.playbackHealth,
       providerId,
       channelId,
       true,
-      null,
-      latencyMs
+      latency
     );
   }
 
@@ -110,7 +125,21 @@ class ProviderManager {
       providerId,
       channelId,
       false,
+      null,
       error
+    );
+  }
+
+  isCoolingDown(providerId, channelId) {
+    const key = this.getHealthKey(providerId, channelId);
+    const now = this.now();
+
+    const resolution = this.resolutionHealth.get(key);
+    const playback = this.playbackHealth.get(key);
+
+    return Boolean(
+      (resolution && resolution.cooldownUntil > now) ||
+      (playback && playback.cooldownUntil > now)
     );
   }
 
@@ -123,44 +152,37 @@ class ProviderManager {
       const resolution = this.resolutionHealth.get(key) || {
         status: 'unknown',
         failures: 0,
-        cooldownUntil: null
+        successes: 0,
+        latency: null,
+        lastSuccess: null,
+        lastFailure: null,
+        cooldownUntil: 0,
+        error: null
       };
 
       const playback = this.playbackHealth.get(key) || {
         status: 'unknown',
         failures: 0,
-        cooldownUntil: null
+        successes: 0,
+        latency: null,
+        lastSuccess: null,
+        lastFailure: null,
+        cooldownUntil: 0,
+        error: null
       };
 
-      const cooldowns = [
-        resolution.cooldownUntil,
-        playback.cooldownUntil
-      ].filter(value => value && value > this.now());
-
       result[provider.id] = {
-        // Kept for compatibility: status means resolution status.
         status: resolution.status,
         resolution: { ...resolution },
         playback: { ...playback },
-        cooldownUntil: cooldowns.length
-          ? Math.max(...cooldowns)
-          : null
+        cooldownUntil: Math.max(
+          resolution.cooldownUntil || 0,
+          playback.cooldownUntil || 0
+        )
       };
     }
 
     return result;
-  }
-
-  isCoolingDown(providerId, channelId) {
-    const key = this.getHealthKey(providerId, channelId);
-    const timestamp = this.now();
-
-    const resolution = this.resolutionHealth.get(key);
-    const playback = this.playbackHealth.get(key);
-
-    return [resolution, playback].some(
-      health => health?.cooldownUntil > timestamp
-    );
   }
 
   async resolve(channel, context = {}) {
@@ -168,10 +190,27 @@ class ProviderManager {
       throw new Error('Missing channel ID.');
     }
 
+    let providers = this.getProviders();
+
+    // Restrict resolution to one provider when requested.
+    if (context.providerId) {
+      providers = providers.filter(
+        provider => provider.id === context.providerId
+      );
+
+      if (providers.length === 0) {
+        throw new Error(`Unknown provider: ${context.providerId}`);
+      }
+    }
+
     const failures = [];
 
-    for (const provider of this.getProviders()) {
-      if (this.isCoolingDown(provider.id, channel.id)) {
+    for (const provider of providers) {
+      // Forced refreshes bypass cooldown.
+      if (
+        !context.force &&
+        this.isCoolingDown(provider.id, channel.id)
+      ) {
         failures.push({
           provider: provider.id,
           skipped: true,
@@ -196,8 +235,11 @@ class ProviderManager {
           throw new Error('Invalid stream protocol.');
         }
 
-        const latencyMs = this.now() - started;
-        this.recordSuccess(provider.id, channel.id, latencyMs);
+        this.recordSuccess(
+          provider.id,
+          channel.id,
+          this.now() - started
+        );
 
         return {
           providerId: provider.id,
@@ -220,20 +262,31 @@ class ProviderManager {
     );
 
     error.failures = failures;
+
     throw error;
   }
 
   snapshot() {
+    const serialize = map =>
+      Object.fromEntries(
+        [...map.entries()].map(([key, value]) => [
+          key,
+          { ...value }
+        ])
+      );
+
     return {
       providers: this.getProviders().map(provider => ({
         id: provider.id,
-        name: provider.name,
-        priority: provider.priority
+        name: provider.name || provider.id,
+        priority: provider.priority ?? 100
       })),
-      resolutionHealth: Object.fromEntries(this.resolutionHealth),
-      playbackHealth: Object.fromEntries(this.playbackHealth)
+      resolutionHealth: serialize(this.resolutionHealth),
+      playbackHealth: serialize(this.playbackHealth)
     };
   }
 }
 
-module.exports = { ProviderManager };
+module.exports = {
+  ProviderManager
+};
