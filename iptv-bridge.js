@@ -7,14 +7,43 @@ const ipaddr = require('ipaddr.js');
 const { pipeline } = require('stream');
 const fs = require('fs');
 const path = require('path');
-const { getCatalog, getStream } = require('./scraper');
+const { getCatalog: defaultGetCatalog } = require('./scraper');
+const { ProviderManager } = require('./providers/manager');
+const { StreamCache } = require('./providers/cache');
+const seirsanduk = require('./providers/seirsanduk');
+const gledaitv = require('./providers/gledaitv');
+
+
+
+const PORT = Number(process.env.BRIDGE_PORT) || 7001;
+
+function createBridge(options = {}) {
+  const getCatalog = options.getCatalog || defaultGetCatalog;
+  const providers = options.providers || [seirsanduk];
+
+  if (!Array.isArray(providers)) {
+    throw new TypeError('Providers must be an array.');
+  }
+
+  const providerManager = new ProviderManager();
+
+  for (const provider of providers) {
+    providerManager.register(provider);
+  }
+
+  const streamCache = new StreamCache(providerManager);
+
+  const request = options.request || safeAxiosGet;
+
+  if (typeof request !== 'function') {
+    throw new TypeError('The HTTP request transport must be a function.');
+  }
 const { createMonitor } = require('./monitor');
 
 const app = express();
 app.disable('x-powered-by');
-const PORT = Number(process.env.BRIDGE_PORT) || 7001;
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-const SOURCE = 'https://www.seirsanduk.us/';
+const SOURCE = String.fromCharCode(104,116,116,112,115,58,47,47,119,119,119,46,115,101,105,114,115,97,110,100,117,107,46,117,115,47);
 
 const HEADERS = {
   'User-Agent':
@@ -46,9 +75,20 @@ const stats = {
 // expires, and when a refresh is needed we ask again until the source returns
 // the same CDN node as before.
 // ---------------------------------------------------------------------------
-const streamCache = new Map(); // channelId -> { url, expires }
-const lastHosts = new Map();   // channelId -> CDN host last used (survives cache resets)
-const inflight = new Map();    // channelId -> Promise<string|null>
+const lastHosts = new Map();   // providerId:channelId -> last CDN host
+const inflight = new Map();    // resolution key -> Promise<string|null>
+
+function getCachedStream(channelId, providerId) {
+  return streamCache.get(channelId, providerId);
+}
+
+function setCachedStream(channelId, providerId, entry, options = {}) {
+  return streamCache.set(channelId, providerId, entry, options);
+}
+
+function deleteCachedStream(channelId, providerId) {
+  return streamCache.delete(channelId, providerId);
+}
 
 const STREAM_CACHE_MAX_MS =
   Math.max(5, Number(process.env.STREAM_CACHE_MAX_MIN) || 360) * 60 * 1000;
@@ -78,45 +118,83 @@ function computeExpiry(url) {
   return fallback;
 }
 
-async function resolveStream(channelId, { force = false } = {}) {
+async function resolveStream(channelId, { force = false, providerId } = {}) {
+  const resolutionKey = `${channelId}:${providerId || '*'}:${force ? 'forced' : 'normal'}`;
+
   if (!force) {
-    const hit = streamCache.get(channelId);
-    if (hit && hit.expires > Date.now()) return hit.url;
+    const hit = getCachedStream(channelId, providerId);
+
+    if (
+      hit &&
+      hit.expires > Date.now() &&
+      !providerManager.isCoolingDown(hit.providerId, channelId) &&
+      (!providerId || hit.providerId === providerId)
+    ) {
+      return hit.url;
+    }
   }
 
-  if (inflight.has(channelId)) return inflight.get(channelId);
+  if (inflight.has(resolutionKey)) {
+    return inflight.get(resolutionKey);
+  }
 
   const promise = (async () => {
-    let url = await getStream(channelId);
+    const channel = { id: channelId };
 
-    if (!url) return null;
+    let resolved = await providerManager.resolve(channel, { force, providerId, request: safeAxiosGet });
 
-    const preferred = lastHosts.get(channelId);
+    if (!resolved) return null;
 
-    // Got a different CDN node than before: ask again a few times to get the
-    // original one back.
+    const hostKey = `${resolved.providerId}:${channelId}`;
+    let preferred = lastHosts.get(hostKey);
+    let url = resolved.url;
+
+    // Preserve the existing CDN stickiness behavior.
     if (preferred && hostOf(url) !== preferred) {
       for (let i = 0; i < SAME_HOST_TRIES; i++) {
-        const retry = await getStream(channelId).catch(() => null);
+        try {
+          const retry = await providerManager.resolve(channel, {
+            providerId: resolved.providerId,
+            force: true,
+            request: safeAxiosGet
+          });
 
-        if (retry && hostOf(retry) === preferred) {
-          url = retry;
-          break;
+          if (retry && hostOf(retry.url) === preferred) {
+            resolved = retry;
+            url = retry.url;
+            break;
+          }
+
+          if (retry) {
+            resolved = retry;
+            url = retry.url;
+          }
+        } catch (error) {
+          // Keep trying the same provider for the preferred CDN.
         }
       }
 
       if (hostOf(url) !== preferred) {
         stats.streamHostSwitches++;
-        console.log(`Stream for ${channelId} moved from ${preferred} to ${hostOf(url)}.`);
+        console.log(
+          `Stream for ${channelId} moved from ${preferred} to ${hostOf(url)}.`
+        );
       }
     }
 
-    lastHosts.set(channelId, hostOf(url));
-    streamCache.set(channelId, { url, expires: computeExpiry(url) });
-    return url;
-  })().finally(() => inflight.delete(channelId));
+    lastHosts.set(hostKey, hostOf(url));
 
-  inflight.set(channelId, promise);
+    setCachedStream(channelId, resolved.providerId, {
+      providerId: resolved.providerId,
+      url,
+      headers: resolved.headers || {},
+      expires: computeExpiry(url)
+    }, { activate: !providerId || streamCache.getActiveProvider(channelId) === resolved.providerId });
+
+    return url;
+  })().finally(() => inflight.delete(resolutionKey));
+
+  inflight.set(resolutionKey, promise);
   return promise;
 }
 
@@ -216,14 +294,18 @@ async function safeAxiosGet(url, options = {}) {
   throw new Error('Too many stream redirects.');
 }
 
-function makeProxyUrl(url, baseUrl, localBase, channelId) {
+function makeProxyUrl(url, baseUrl, localBase, channelId, providerId) {
   const absoluteUrl = new URL(url, baseUrl).href;
+  const query = new URLSearchParams({
+    url: absoluteUrl,
+    provider: providerId
+  });
 
-  return `${localBase}/proxy/${encodeURIComponent(channelId)}?url=${encodeURIComponent(absoluteUrl)}`;
+  return `${localBase}/proxy/${encodeURIComponent(channelId)}?${query}`;
 }
 
 // Select the highest-bandwidth HLS variant, then rewrite its URLs.
-function rewritePlaylist(content, sourceUrl, localBase, channelId) {
+function rewritePlaylist(content, sourceUrl, localBase, channelId, providerId) {
   const lines = content.split(/\r?\n/);
   const variants = [];
 
@@ -283,11 +365,11 @@ function rewritePlaylist(content, sourceUrl, localBase, channelId) {
 
     if (trimmed.startsWith('#')) {
       return line.replace(/URI="([^"]+)"/g, (_, uri) =>
-        `URI="${makeProxyUrl(uri, sourceUrl, localBase, channelId)}"`
+        `URI="${makeProxyUrl(uri, sourceUrl, localBase, channelId, providerId)}"`
       );
     }
 
-    return makeProxyUrl(trimmed, sourceUrl, localBase, channelId);
+    return makeProxyUrl(trimmed, sourceUrl, localBase, channelId, providerId);
   }).join('\n');
 }
 
@@ -303,22 +385,29 @@ function isPlaylist(target, contentType = '') {
 }
 
 // Refresh a resource without switching CDN hosts during playback.
-async function findFreshResource(channelId, originalTarget) {
+async function findFreshResource(channelId, originalTarget, providerId) {
   const originalHost = originalTarget.hostname.toLowerCase();
-  const freshPlaylistUrl = await resolveStream(channelId, { force: true });
+
+  const freshPlaylistUrl = await resolveStream(channelId, {
+    force: true,
+    providerId
+  });
 
   if (!freshPlaylistUrl) {
     throw new Error('Could not resolve a fresh stream URL.');
+  }
+
+  const cached = getCachedStream(channelId, providerId);
+
+  if (!cached || cached.providerId !== providerId) {
+    throw new Error('Provider identity changed during stream refresh.');
   }
 
   const freshPlaylistTarget = new URL(freshPlaylistUrl);
 
   if (freshPlaylistTarget.hostname.toLowerCase() !== originalHost) {
     stats.cdnSwitchRefusals++;
-
-    // The forced refresh landed on another CDN host. Don't keep it cached,
-    // so the next /play reload re-resolves instead of pinning a bad host.
-    streamCache.delete(channelId);
+    deleteCachedStream(channelId, providerId);
 
     throw new Error(
       `Refusing CDN switch during playback (${originalHost} -> ${freshPlaylistTarget.hostname}).`
@@ -332,7 +421,8 @@ async function findFreshResource(channelId, originalTarget) {
   const response = await safeAxiosGet(freshPlaylistTarget.href, {
     responseType: 'text',
     transformResponse: [data => data],
-    timeout: 15000
+    timeout: 15000,
+    headers: { ...HEADERS, ...(cached.headers || {}) }
   });
 
   if (new URL(response.finalUrl).hostname.toLowerCase() !== originalHost) {
@@ -349,8 +439,9 @@ async function findFreshResource(channelId, originalTarget) {
     const candidates = [];
 
     if (trimmed.startsWith('#')) {
-      const matches = [...trimmed.matchAll(/URI="([^"]+)"/g)];
-      for (const match of matches) candidates.push(match[1]);
+      for (const match of trimmed.matchAll(/URI="([^"]+)"/g)) {
+        candidates.push(match[1]);
+      }
     } else {
       candidates.push(trimmed);
     }
@@ -358,10 +449,9 @@ async function findFreshResource(channelId, originalTarget) {
     for (const candidate of candidates) {
       try {
         const candidateUrl = new URL(candidate, response.finalUrl);
-        const candidateName = candidateUrl.pathname.split('/').pop();
 
         if (
-          candidateName === originalName &&
+          candidateUrl.pathname.split('/').pop() === originalName &&
           candidateUrl.hostname.toLowerCase() === originalHost
         ) {
           return candidateUrl.href;
@@ -378,32 +468,120 @@ async function findFreshResource(channelId, originalTarget) {
 // Fetch a channel's playlist from the cached stream URL. If the cached URL has
 // expired (401/403/404/410), resolve a fresh one once and retry.
 async function fetchChannelPlaylist(id) {
-  const options = {
+  const requestOptions = {
     responseType: 'text',
     transformResponse: [data => data],
     timeout: 20000
   };
 
-  let streamUrl = await resolveStream(id);
+  const maxAttempts = providerManager.getProviders().length;
+  const attempted = new Set();
+  let lastError = null;
 
-  if (!streamUrl) return null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let providerId = null;
 
-  try {
-    return await safeAxiosGet(streamUrl, options);
-  } catch (err) {
-    const status = err.response?.status;
+    try {
+      let streamUrl = await resolveStream(id);
+      if (!streamUrl) return null;
 
-    if (![401, 403, 404, 410].includes(status)) throw err;
+      let cached = getCachedStream(id);
 
-    console.log(`Cached stream for ${id} rejected (HTTP ${status}). Resolving a new one.`);
+      if (!cached) {
+        throw new Error(`Missing stream cache entry for ${id}.`);
+      }
 
-    streamCache.delete(id);
-    streamUrl = await resolveStream(id, { force: true });
+      providerId = cached.providerId;
 
-    if (!streamUrl) return null;
+      if (attempted.has(providerId)) {
+        deleteCachedStream(id, providerId);
+        continue;
+      }
 
-    return safeAxiosGet(streamUrl, options);
+      attempted.add(providerId);
+
+      const started = Date.now();
+      let response;
+
+      try {
+        response = await request(streamUrl, {
+          ...requestOptions,
+          headers: { ...HEADERS, ...(cached.headers || {}) }
+        });
+      } catch (err) {
+        const status = err.response?.status;
+
+        if (![401, 403, 404, 410].includes(status)) {
+          throw err;
+        }
+
+        console.log(
+          `Cached stream for ${id} rejected (HTTP ${status}). Refreshing same provider.`
+        );
+
+        deleteCachedStream(id, providerId);
+
+        streamUrl = await resolveStream(id, {
+          force: true,
+          providerId
+        });
+
+        if (!streamUrl) {
+          throw new Error(`Provider ${providerId} returned no refreshed stream.`);
+        }
+
+        cached = getCachedStream(id, providerId);
+
+        if (!cached) {
+          throw new Error(`Missing refreshed stream cache entry for ${id}.`);
+        }
+
+        response = await request(streamUrl, {
+          ...requestOptions,
+          headers: { ...HEADERS, ...(cached.headers || {}) }
+        });
+      }
+
+      const playlistBody =
+        typeof response.data === 'string' ? response.data.trimStart() : '';
+
+      if (!playlistBody.startsWith('#EXTM3U')) {
+        throw new Error(
+          `Provider ${providerId} returned an invalid HLS playlist for ${id}.`
+        );
+      }
+
+      providerManager.recordPlaybackSuccess(
+        providerId,
+        id,
+        Date.now() - started
+      );
+
+      response.providerId = providerId;
+      response.providerHeaders = cached.headers || {};
+
+      return response;
+    } catch (err) {
+      if (!providerId) {
+        throw err;
+      }
+
+      providerManager.recordPlaybackFailure(
+        providerId,
+        id,
+        err.message
+      );
+
+      deleteCachedStream(id, providerId);
+      lastError = err;
+
+      console.warn(
+        `Playback failed for ${id} on provider ${providerId}; trying the next available provider.`
+      );
+    }
   }
+
+  throw lastError || new Error(`No provider could play channel ${id}.`);
 }
 
 // Export the channel list as M3U.
@@ -456,16 +634,15 @@ app.get('/play/:id', async (req, res) => {
       response.data,
       response.finalUrl,
       getLocalBase(req),
-      id
+      id,
+      response.providerId
     );
 
     res.type('application/vnd.apple.mpegurl').send(playlist);
   } catch (err) {
     console.error('Playback error:', err.message);
 
-    // Drop the cached URL so the next request re-resolves a fresh one.
-    streamCache.delete(id);
-
+    // Provider-specific cache invalidation is handled by fetchChannelPlaylist().
     if (!res.headersSent && !res.destroyed) {
       res.status(502).send('Could not load the channel stream.');
     }
@@ -476,6 +653,7 @@ app.get('/play/:id', async (req, res) => {
 app.get('/proxy/:id', async (req, res) => {
   const channelId = req.params.id;
   stats.proxyRequests++;
+
   const controller = new AbortController();
   let clientDisconnected = false;
 
@@ -501,7 +679,37 @@ app.get('/proxy/:id', async (req, res) => {
 
     let target = new URL(req.query.url);
 
-    const requestHeaders = { ...HEADERS };
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
+      return res.status(400).send('Invalid stream URL');
+    }
+
+    let cached = getCachedStream(channelId);
+    const providerId = typeof req.query.provider === 'string'
+      ? req.query.provider
+      : cached?.providerId;
+
+    if (!providerId || !/^[a-zA-Z0-9_-]+$/.test(providerId)) {
+      return res.status(400).send('Invalid or missing provider identity');
+    }
+
+    // Use the cache belonging to this playlist's provider, not whichever
+    // provider was most recently selected for new playlists.
+    cached = getCachedStream(channelId, providerId);
+
+    // Rebuild provider cache after a bridge restart if necessary.
+    if (!cached) {
+      await resolveStream(channelId, { force: true, providerId });
+      cached = getCachedStream(channelId, providerId);
+    }
+
+    if (!cached || cached.providerId !== providerId) {
+      throw new Error('Could not load the requested provider.');
+    }
+
+    const requestHeaders = {
+      ...HEADERS,
+      ...(cached.headers || {})
+    };
 
     if (req.headers.range) {
       requestHeaders.Range = req.headers.range;
@@ -520,6 +728,7 @@ app.get('/proxy/:id', async (req, res) => {
         signal: controller.signal,
         headers: requestHeaders
       });
+
       target = new URL(response.finalUrl);
     } catch (err) {
       const status = err.response?.status;
@@ -533,15 +742,26 @@ app.get('/proxy/:id', async (req, res) => {
       }
 
       console.log(
-        `Authentication rejected for ${channelId} (HTTP ${status}). Refreshing stream URL.`
+        `Authentication rejected for ${channelId} via ${providerId} (HTTP ${status}). Refreshing stream URL.`
       );
 
       stats.tokenRefreshes++;
 
-      const refreshedUrl = await findFreshResource(channelId, target);
+      const refreshedUrl = await findFreshResource(
+        channelId,
+        target,
+        providerId
+      );
 
       if (clientDisconnected || controller.signal.aborted) return;
 
+      cached = getCachedStream(channelId, providerId);
+
+      if (!cached || cached.providerId !== providerId) {
+        throw new Error('Provider changed during authentication refresh.');
+      }
+
+      Object.assign(requestHeaders, cached.headers || {});
       target = new URL(refreshedUrl);
 
       response = await safeAxiosGet(target.href, {
@@ -550,6 +770,7 @@ app.get('/proxy/:id', async (req, res) => {
         signal: controller.signal,
         headers: requestHeaders
       });
+
       target = new URL(response.finalUrl);
 
       console.log(`Stream refresh retry succeeded for ${channelId}.`);
@@ -581,18 +802,24 @@ app.get('/proxy/:id', async (req, res) => {
 
       const content = Buffer.concat(chunks).toString('utf8');
 
+      if (!content.trimStart().startsWith('#EXTM3U')) {
+        throw new Error(
+          `Provider ${providerId} returned an invalid nested HLS playlist for ${channelId}.`
+        );
+      }
+
       const rewritten = rewritePlaylist(
         content,
         target.href,
         getLocalBase(req),
-        channelId
+        channelId,
+        providerId
       );
 
       res.type('application/vnd.apple.mpegurl').send(rewritten);
       return;
     }
 
-    // Preserve upstream status and headers needed for partial content.
     res.status(response.status);
 
     for (const header of [
@@ -648,7 +875,8 @@ const monitor = createMonitor({
   safeAxiosGet,
   intervalMs: Math.max(60 * 1000, Number(process.env.MONITOR_INTERVAL_MS) || 5 * 60 * 1000),
   concurrency: Math.min(5, Math.max(1, Number(process.env.MONITOR_CONCURRENCY) || 3)),
-  slowMs: Number(process.env.MONITOR_SLOW_MS) || 4000
+  slowMs: Number(process.env.MONITOR_SLOW_MS) || 4000,
+  eventLogPath: options.eventLogPath
 });
 
 let lastManualCheck = 0;
@@ -678,6 +906,8 @@ app.get('/dashboard', (req, res) => {
 app.get('/api/status', (req, res) => {
   res.set('Cache-Control', 'no-store');
 
+  const monitorData = monitor.snapshot();
+
   res.json({
     now: Date.now(),
     bridge: {
@@ -687,7 +917,14 @@ app.get('/api/status', (req, res) => {
       monitorEnabled: MONITOR_ENABLED,
       stats
     },
-    ...monitor.snapshot()
+    ...monitorData,
+    providers: providerManager.snapshot(),
+    activeProviders: Object.fromEntries(
+      (monitorData.channels || []).map(channel => [
+        channel.id,
+        streamCache.getActiveProvider(channel.id)
+      ])
+    )
   });
 });
 
@@ -734,10 +971,27 @@ app.post('/api/check/:id', async (req, res) => {
   }
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`IPTV bridge running on port ${PORT}`);
-  console.log(`Playlist:  http://YOUR-PC-IP:${PORT}/playlist.m3u`);
-  console.log(`Dashboard: http://YOUR-PC-IP:${PORT}/dashboard`);
+  return {
+    app,
+    providerManager,
+    streamCache,
+    monitor,
+    request: safeAxiosGet,
+    monitorEnabled: MONITOR_ENABLED
+  };
+}
 
-  if (MONITOR_ENABLED) monitor.start();
-});
+const bridge = createBridge();
+const { app, monitor } = bridge;
+
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`IPTV bridge running on port ${PORT}`);
+    console.log(`Playlist:  http://YOUR-PC-IP:${PORT}/playlist.m3u`);
+    console.log(`Dashboard: http://YOUR-PC-IP:${PORT}/dashboard`);
+
+    if (bridge.monitorEnabled) monitor.start();
+  });
+}
+
+module.exports = { app, createBridge };

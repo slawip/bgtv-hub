@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node index.js",
     "download-images": "node scripts/download-images.js",
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test providers/*.test.js",
     "start:bridge": "node iptv-bridge.js"
   },
   "keywords": [
