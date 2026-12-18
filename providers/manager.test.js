@@ -206,3 +206,44 @@ test('playback success clears playback cooldown', () => {
     'up'
   );
 });
+
+
+test('recovers and retries the primary provider after cooldown', async () => {
+  let now = 1000;
+  let primaryCalls = 0;
+  let fallbackCalls = 0;
+
+  const manager = new ProviderManager({
+    now: () => now,
+    cooldownMs: 1000
+  });
+
+  manager.register(provider('primary', 1, async () => {
+    primaryCalls++;
+    throw new Error('Temporary outage');
+  }));
+
+  manager.register(provider('fallback', 2, async () => {
+    fallbackCalls++;
+    return { url: 'https://example.com/fallback.m3u8' };
+  }));
+
+  const first = await manager.resolve({ id: 'test-channel' });
+  assert.equal(first.providerId, 'fallback');
+
+  const second = await manager.resolve({ id: 'test-channel' });
+  assert.equal(second.providerId, 'fallback');
+  assert.equal(primaryCalls, 1);
+
+  now += 1001;
+
+  const third = await manager.resolve({ id: 'test-channel' });
+  assert.equal(third.providerId, 'fallback');
+
+  assert.equal(primaryCalls, 2);
+  assert.equal(fallbackCalls, 3);
+
+  const health = manager.getChannelHealth('test-channel');
+  assert.equal(health.primary.resolution.failures, 2);
+  assert.equal(health.fallback.resolution.status, 'up');
+});
