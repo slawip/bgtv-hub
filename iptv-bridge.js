@@ -12,6 +12,7 @@ const { ProviderManager } = require('./providers/manager');
 const { StreamCache } = require('./providers/cache');
 const seirsanduk = require('./providers/seirsanduk');
 const gledaitv = require('./providers/gledaitv');
+const iptvbg = require('./providers/iptvbg');
 
 
 
@@ -19,7 +20,7 @@ const PORT = Number(process.env.BRIDGE_PORT) || 7001;
 
 function createBridge(options = {}) {
   const getCatalog = options.getCatalog || defaultGetCatalog;
-  const providers = options.providers || [seirsanduk];
+  const providers = options.providers || [seirsanduk, gledaitv, iptvbg];
 
   if (!Array.isArray(providers)) {
     throw new TypeError('Providers must be an array.');

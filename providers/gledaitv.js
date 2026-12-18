@@ -5,8 +5,13 @@ const cheerio = require('cheerio');
 const BASE_URL = 'https://www.gledaitv.fan/';
 
 const CHANNELS = {
+  'bgtv_bnt-1-hd': 'bnt-1-live-tv.html',
+  'bgtv_bnt-3-hd': 'bnt-3-hd-live-tv.html',
+  'bgtv_nova-tv-hd': 'nova-live-tv.html',
   'bgtv_btv-hd': 'btv-live-tv.html',
-  'bgtv_nova-tv-hd': 'nova-live-tv.html'
+  'bgtv_btv-cinema-hd': 'btv-cinema-live-tv.html',
+  'bgtv_btv-comedy-hd': 'btv-comedy-hd-live-tv.html',
+  'bgtv_kino-nova-hd': 'kino-nova-hd-live-tv.html'
 };
 
 const USER_AGENT =
@@ -114,6 +119,10 @@ module.exports = {
   id: 'gledaitv',
   name: 'GledaiTV',
   priority: 2,
+
+  supports(channel) {
+    return Boolean(channel && CHANNELS[channel.id]);
+  },
 
   async resolve(channel, context = {}) {
     if (!channel || !channel.id) {

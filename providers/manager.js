@@ -206,6 +206,18 @@ class ProviderManager {
     const failures = [];
 
     for (const provider of providers) {
+      if (
+        typeof provider.supports === 'function' &&
+        !provider.supports(channel)
+      ) {
+        failures.push({
+          provider: provider.id,
+          skipped: true,
+          reason: 'Channel not supported.'
+        });
+        continue;
+      }
+
       // Forced refreshes bypass cooldown.
       if (
         !context.force &&
