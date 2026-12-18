@@ -626,8 +626,16 @@ app.get('/play/:id', async (req, res) => {
     }
 
     const channels = await getCatalog();
+
+    // OwnTV prefixes HD channel slugs with "hd-" in playback URLs.
+    const normalizedId = id.replace(/^hd-/i, '');
+
     const channel = channels.find(
-      item => item.id === id || item.id === `bgtv_${id}`
+      item =>
+        item.id === id ||
+        item.id === `bgtv_${id}` ||
+        item.id === normalizedId ||
+        item.id === `bgtv_${normalizedId}`
     );
 
     if (!channel) {

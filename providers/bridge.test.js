@@ -106,6 +106,16 @@ test('play route fails over to the next provider and pins its playlist URLs', as
 
   assert.equal(calls.filter(call => call === 'resolve:primary').length, 1);
   assert.equal(calls.filter(call => call === 'resolve:fallback').length, 1);
+
+  const hdResponse = await fetch(
+    `http://127.0.0.1:${address.port}/play/hd-test-channel`
+  );
+  const hdPlaylist = await hdResponse.text();
+
+  assert.equal(hdResponse.status, 200);
+  assert.match(hdPlaylist, /^#EXTM3U/m);
+  assert.match(hdPlaylist, /\/proxy\/test-channel\?/);
+  assert.doesNotMatch(hdPlaylist, /\/proxy\/hd-test-channel\?/);
 });
 
 test('status API exposes provider health and active provider mappings', async t => {
