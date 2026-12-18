@@ -62,7 +62,8 @@ test('play route fails over to the next provider and pins its playlist URLs', as
     providers: [primary, fallback],
     request,
     getCatalog: async () => [
-      { id: 'test-channel', type: 'tv', name: 'Test Channel' }
+      { id: 'test-channel', type: 'tv', name: 'Test Channel' },
+      { id: 'bgtv_suffix-channel-hd', type: 'tv', name: 'Suffix Channel' }
     ]
   });
 
@@ -116,6 +117,15 @@ test('play route fails over to the next provider and pins its playlist URLs', as
   assert.match(hdPlaylist, /^#EXTM3U/m);
   assert.match(hdPlaylist, /\/proxy\/test-channel\?/);
   assert.doesNotMatch(hdPlaylist, /\/proxy\/hd-test-channel\?/);
+
+  const suffixResponse = await fetch(
+    `http://127.0.0.1:${address.port}/play/suffix-channel`
+  );
+  const suffixPlaylist = await suffixResponse.text();
+
+  assert.equal(suffixResponse.status, 200);
+  assert.match(suffixPlaylist, /^#EXTM3U/m);
+  assert.match(suffixPlaylist, /\/proxy\/bgtv_suffix-channel-hd\?/);
 });
 
 test('status API exposes provider health and active provider mappings', async t => {
