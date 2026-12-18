@@ -63,7 +63,8 @@ test('play route fails over to the next provider and pins its playlist URLs', as
     request,
     getCatalog: async () => [
       { id: 'test-channel', type: 'tv', name: 'Test Channel' },
-      { id: 'bgtv_suffix-channel-hd', type: 'tv', name: 'Suffix Channel' }
+      { id: 'bgtv_suffix-channel-hd', type: 'tv', name: 'Suffix Channel' },
+      { id: 'bgtv_viasat-epic-drama-hd', type: 'tv', name: 'VIASAT EPIC DRAMA' }
     ]
   });
 
@@ -126,6 +127,15 @@ test('play route fails over to the next provider and pins its playlist URLs', as
   assert.equal(suffixResponse.status, 200);
   assert.match(suffixPlaylist, /^#EXTM3U/m);
   assert.match(suffixPlaylist, /\/proxy\/bgtv_suffix-channel-hd\?/);
+
+  const epicResponse = await fetch(
+    `http://127.0.0.1:${address.port}/play/hd-epic-drama-hd`
+  );
+  const epicPlaylist = await epicResponse.text();
+
+  assert.equal(epicResponse.status, 200);
+  assert.match(epicPlaylist, /^#EXTM3U/m);
+  assert.ok(epicPlaylist.includes('/proxy/bgtv_viasat-epic-drama-hd?'));
 });
 
 test('status API exposes provider health and active provider mappings', async t => {

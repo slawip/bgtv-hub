@@ -641,9 +641,17 @@ app.get('/play/:id', async (req, res) => {
       `bgtv_${value}`
     ]);
 
-    const channel = candidateIds
+    const exactChannel = candidateIds
       .map(candidate => channels.find(item => item.id === candidate))
       .find(Boolean);
+
+    // Accept provider-prefixed IDs only when the suffix is unambiguous.
+    const suffixMatches = exactChannel ? [] : channels.filter(
+      item => item.id.endsWith(`-${normalizedId}`)
+    );
+    const channel = exactChannel || (
+      suffixMatches.length === 1 ? suffixMatches[0] : null
+    );
 
     if (!channel) {
       return res.status(404).send('Unknown channel ID.');
