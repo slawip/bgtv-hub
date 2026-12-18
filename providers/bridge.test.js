@@ -148,9 +148,22 @@ test('status API exposes provider health and active provider mappings', async t 
     }
   };
 
+  const fallback = {
+    id: 'test-fallback',
+    name: 'Test Fallback',
+    priority: 2,
+    supports: channel => channel.id === 'channel-a',
+    async resolve() {
+      return { url: 'https://fallback.example/live.m3u8' };
+    }
+  };
+
   const bridge = createBridge({
-    providers: [provider],
-    getCatalog: async () => []
+    providers: [provider, fallback],
+    getCatalog: async () => [
+      { id: 'channel-a', name: 'Channel A' },
+      { id: 'channel-b', name: 'Channel B' }
+    ]
   });
 
   const server = http.createServer(bridge.app);
@@ -178,8 +191,13 @@ test('status API exposes provider health and active provider mappings', async t 
 
   const data = await response.json();
 
-  assert.equal(data.providers.providers.length, 1);
+  assert.equal(data.providers.providers.length, 2);
   assert.equal(data.providers.providers[0].id, 'test-provider');
+  assert.equal(data.providerCoverage.totalChannels, 2);
+  assert.equal(data.providerCoverage.channelsWithFallback, 1);
+  assert.equal(data.providerCoverage.channelsWithoutFallback, 1);
+  assert.equal(data.providerCoverage.verifiedResolutionChannels, 0);
+  assert.equal(data.providerCoverage.verifiedPlaybackChannels, 0);
   assert.deepEqual(data.activeProviders, {});
   assert.ok(data.bridge);
 });

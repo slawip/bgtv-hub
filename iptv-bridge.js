@@ -13,6 +13,7 @@ const { StreamCache } = require('./providers/cache');
 const seirsanduk = require('./providers/seirsanduk');
 const gledaitv = require('./providers/gledaitv');
 const iptvbg = require('./providers/iptvbg');
+const { summarizeProviderCoverage } = require('./providers/coverage');
 
 
 
@@ -939,10 +940,23 @@ app.get('/dashboard', (req, res) => {
   });
 });
 
-app.get('/api/status', (req, res) => {
+app.get('/api/status', async (req, res) => {
   res.set('Cache-Control', 'no-store');
 
   const monitorData = monitor.snapshot();
+  const providerSnapshot = providerManager.snapshot();
+  let providerCoverage = null;
+
+  try {
+    const catalog = await getCatalog();
+    providerCoverage = summarizeProviderCoverage(
+      catalog,
+      providerManager.getProviders(),
+      providerSnapshot
+    );
+  } catch (err) {
+    console.warn('Provider coverage unavailable:', err.message);
+  }
 
   res.json({
     now: Date.now(),
@@ -954,7 +968,8 @@ app.get('/api/status', (req, res) => {
       stats
     },
     ...monitorData,
-    providers: providerManager.snapshot(),
+    providers: providerSnapshot,
+    providerCoverage,
     activeProviders: Object.fromEntries(
       (monitorData.channels || []).map(channel => [
         channel.id,
