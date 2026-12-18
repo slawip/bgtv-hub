@@ -60,7 +60,10 @@ test('play route fails over to the next provider and pins its playlist URLs', as
 
   const bridge = createBridge({
     providers: [primary, fallback],
-    request
+    request,
+    getCatalog: async () => [
+      { id: 'test-channel', type: 'tv', name: 'Test Channel' }
+    ]
   });
 
   const server = http.createServer(bridge.app);

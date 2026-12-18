@@ -625,7 +625,19 @@ app.get('/play/:id', async (req, res) => {
       return res.status(400).send('Invalid channel ID');
     }
 
-    const response = await fetchChannelPlaylist(id);
+    const channels = await getCatalog();
+    const channel = channels.find(
+      item => item.id === id || item.id === `bgtv_${id}`
+    );
+
+    if (!channel) {
+      return res.status(404).send('Unknown channel ID.');
+    }
+
+    // Use the canonical catalog ID for provider resolution, caching,
+    // and every rewritten proxy URL. Keep public playlist URLs unchanged.
+    const channelId = channel.id;
+    const response = await fetchChannelPlaylist(channelId);
 
     if (!response) {
       return res.status(502).send('Could not resolve this channel.');
@@ -635,7 +647,7 @@ app.get('/play/:id', async (req, res) => {
       response.data,
       response.finalUrl,
       getLocalBase(req),
-      id,
+      channelId,
       response.providerId
     );
 
